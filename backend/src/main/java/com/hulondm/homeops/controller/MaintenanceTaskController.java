@@ -1,9 +1,12 @@
 package com.hulondm.homeops.controller;
 
+import com.hulondm.homeops.dto.CompletedTaskRequest;
+import com.hulondm.homeops.dto.CompletedTaskResponse;
 import com.hulondm.homeops.dto.MaintenanceTaskRequest;
 import com.hulondm.homeops.dto.MaintenanceTaskResponse;
 import com.hulondm.homeops.service.MaintenanceTaskService;
 import jakarta.validation.Valid;
+import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.*;
 
@@ -49,5 +52,17 @@ public class MaintenanceTaskController {
     public ResponseEntity<Void> deleteTask(@PathVariable("id") Long id) {
         maintenanceTaskService.deleteTask(id);
         return ResponseEntity.noContent().build();
+    }
+
+    @PostMapping("/{id}/completions")
+    public ResponseEntity<CompletedTaskResponse> completeTask(@PathVariable("id") Long id,
+                                                              @Valid @RequestBody CompletedTaskRequest request) {
+        CompletedTaskResponse response = maintenanceTaskService.completeTask(id, request);
+        return ResponseEntity.status(HttpStatus.CREATED).body(response);
+    }
+
+    @GetMapping("/{id}/completions")
+    public ResponseEntity<List<CompletedTaskResponse>> getCompletionHistory(@PathVariable("id") Long id) {
+        return ResponseEntity.ok(maintenanceTaskService.getCompletionHistory(id));
     }
 }

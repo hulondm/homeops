@@ -32,6 +32,12 @@ public class CompletedTask {
 
     }
 
+    public CompletedTask(MaintenanceTask task, LocalDate completedDate, String notes) {
+        this.task = task;
+        this.completedDate = completedDate;
+        this.notes = notes;
+    }
+
     @PrePersist
     protected void onCreate() {
         if (createdAt == null) {

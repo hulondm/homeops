@@ -1,15 +1,21 @@
 package com.hulondm.homeops.service;
 
+import com.hulondm.homeops.dto.CompletedTaskRequest;
+import com.hulondm.homeops.dto.CompletedTaskResponse;
 import com.hulondm.homeops.dto.MaintenanceTaskRequest;
 import com.hulondm.homeops.dto.MaintenanceTaskResponse;
+import com.hulondm.homeops.entity.CompletedTask;
 import com.hulondm.homeops.entity.MaintenanceTask;
+import com.hulondm.homeops.exception.InvalidCompletionDateException;
 import com.hulondm.homeops.exception.TaskNotFoundException;
 import com.hulondm.homeops.repository.CompletedTaskRepository;
 import com.hulondm.homeops.repository.MaintenanceTaskRepository;
+import com.hulondm.homeops.util.RecurrenceCalculator;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
+import java.time.LocalDate;
 import java.util.ArrayList;
 import java.util.List;
 
@@ -39,7 +45,7 @@ public class MaintenanceTaskServiceImpl implements MaintenanceTaskService {
 
         MaintenanceTask savedTask = maintenanceTaskRepository.save(task);
 
-        return convertToResponse(savedTask);
+        return convertTaskToResponse(savedTask);
     }
 
     @Override
@@ -49,7 +55,7 @@ public class MaintenanceTaskServiceImpl implements MaintenanceTaskService {
         List<MaintenanceTaskResponse> responseList = new ArrayList<>();
 
         for (MaintenanceTask task : taskList) {
-            responseList.add(convertToResponse(task));
+            responseList.add(convertTaskToResponse(task));
         }
 
         return responseList;
@@ -58,7 +64,7 @@ public class MaintenanceTaskServiceImpl implements MaintenanceTaskService {
     @Override
     @Transactional(readOnly = true)
     public MaintenanceTaskResponse getTaskById(Long id) {
-        return convertToResponse(findTaskOrThrow(id));
+        return convertTaskToResponse(findTaskOrThrow(id));
     }
 
     @Override
@@ -75,7 +81,7 @@ public class MaintenanceTaskServiceImpl implements MaintenanceTaskService {
 
         MaintenanceTask updatedTask = maintenanceTaskRepository.save(task);
 
-        return convertToResponse(updatedTask);
+        return convertTaskToResponse(updatedTask);
     }
 
     @Override
@@ -89,7 +95,55 @@ public class MaintenanceTaskServiceImpl implements MaintenanceTaskService {
         maintenanceTaskRepository.delete(task);
     }
 
-    private MaintenanceTaskResponse convertToResponse(MaintenanceTask task) {
+    @Override
+    @Transactional
+    public CompletedTaskResponse completeTask(Long id, CompletedTaskRequest request) {
+        MaintenanceTask task = findTaskOrThrow(id);
+
+        if (request.completedDate().isAfter(LocalDate.now())) {
+            throw new InvalidCompletionDateException("Completion date must not be in the future");
+        }
+
+        if (completedTaskRepository.existsByTask_IdAndCompletedDateGreaterThanEqual(id, request.completedDate())) {
+            throw new InvalidCompletionDateException("Completed task already exists after " + request.completedDate());
+        }
+
+        LocalDate nextDueDate = RecurrenceCalculator.calculateNextDueDate(
+                request.completedDate(),
+                task.getIntervalValue(),
+                task.getIntervalUnit()
+        );
+
+        CompletedTask completedTask = new CompletedTask(
+                task,
+                request.completedDate(),
+                request.notes()
+        );
+
+        CompletedTask savedCompletedTask = completedTaskRepository.save(completedTask);
+
+        task.setNextDueDate(nextDueDate);
+        maintenanceTaskRepository.save(task);
+
+        return convertCompletedTaskToResponse(savedCompletedTask);
+    }
+
+    @Override
+    @Transactional(readOnly = true)
+    public List<CompletedTaskResponse> getCompletionHistory(Long id) {
+        MaintenanceTask task = findTaskOrThrow(id);
+        List<CompletedTask> completedTasks = completedTaskRepository
+                .findAllByTask_IdOrderByCompletedDateDescIdDesc(task.getId());
+        List<CompletedTaskResponse> completedTaskResponses = new ArrayList<>();
+
+        for (CompletedTask completedTask : completedTasks) {
+            completedTaskResponses.add(convertCompletedTaskToResponse(completedTask));
+        }
+
+        return completedTaskResponses;
+    }
+
+    private MaintenanceTaskResponse convertTaskToResponse(MaintenanceTask task) {
         return new MaintenanceTaskResponse(
                 task.getId(),
                 task.getName(),
@@ -104,6 +158,16 @@ public class MaintenanceTaskServiceImpl implements MaintenanceTaskService {
 
     private MaintenanceTask findTaskOrThrow(Long id) {
         return maintenanceTaskRepository.findById(id).orElseThrow(() -> new TaskNotFoundException(id));
+    }
+
+    private CompletedTaskResponse convertCompletedTaskToResponse(CompletedTask completedTask) {
+        return new CompletedTaskResponse(
+                completedTask.getId(),
+                completedTask.getTask().getId(),
+                completedTask.getCompletedDate(),
+                completedTask.getNotes(),
+                completedTask.getCreatedAt()
+        );
     }
 
 }

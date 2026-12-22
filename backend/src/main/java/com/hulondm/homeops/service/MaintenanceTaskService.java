@@ -1,5 +1,7 @@
 package com.hulondm.homeops.service;
 
+import com.hulondm.homeops.dto.CompletedTaskRequest;
+import com.hulondm.homeops.dto.CompletedTaskResponse;
 import com.hulondm.homeops.dto.MaintenanceTaskRequest;
 import com.hulondm.homeops.dto.MaintenanceTaskResponse;
 
@@ -16,4 +18,8 @@ public interface MaintenanceTaskService {
     MaintenanceTaskResponse updateTask(Long id, MaintenanceTaskRequest request);
 
     void deleteTask(Long id);
+
+    CompletedTaskResponse completeTask(Long id, CompletedTaskRequest request);
+
+    List<CompletedTaskResponse> getCompletionHistory(Long id);
 }
