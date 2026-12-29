@@ -1,10 +1,14 @@
 package com.hulondm.homeops.service;
 
+import com.hulondm.homeops.dto.CompletedTaskRequest;
+import com.hulondm.homeops.dto.CompletedTaskResponse;
 import com.hulondm.homeops.dto.MaintenanceTaskRequest;
 import com.hulondm.homeops.dto.MaintenanceTaskResponse;
+import com.hulondm.homeops.entity.CompletedTask;
 import com.hulondm.homeops.entity.MaintenanceTask;
 import com.hulondm.homeops.enums.Category;
 import com.hulondm.homeops.enums.IntervalUnit;
+import com.hulondm.homeops.exception.InvalidCompletionDateException;
 import com.hulondm.homeops.exception.TaskNotFoundException;
 import com.hulondm.homeops.repository.CompletedTaskRepository;
 import com.hulondm.homeops.repository.MaintenanceTaskRepository;
@@ -42,6 +46,7 @@ public class MaintenanceTaskServiceTest {
 
     private MaintenanceTask task;
     private MaintenanceTaskRequest request;
+    private CompletedTaskRequest completionRequest;
 
     @BeforeEach
     void setUp() {
@@ -63,6 +68,11 @@ public class MaintenanceTaskServiceTest {
                 3,
                 IntervalUnit.MONTHS,
                 LocalDate.of(2027, 1, 15)
+        );
+
+        completionRequest = new CompletedTaskRequest(
+                LocalDate.of(2026, 12, 20),
+                "Installed new MERV 11 filter"
         );
     }
 
@@ -258,5 +268,195 @@ public class MaintenanceTaskServiceTest {
 
         verify(maintenanceTaskRepository, never())
                 .delete(any(MaintenanceTask.class));
+    }
+
+    @Test
+    void completeTask_shouldSaveCompletionAndRescheduleTask() {
+        when(maintenanceTaskRepository.findById(1L)).thenReturn(Optional.of(task));
+
+        when(completedTaskRepository
+                .existsByTask_IdAndCompletedDateGreaterThanEqual(1L, completionRequest.completedDate()))
+                .thenReturn(false);
+
+        when(completedTaskRepository.save(any(CompletedTask.class)))
+                .thenAnswer(invocation -> {
+                    CompletedTask completion = invocation.getArgument(0);
+                    ReflectionTestUtils.setField(completion, "id", 10L);
+                    ReflectionTestUtils.setField(completion, "createdAt", Instant.parse("2026-12-20T12:00:00Z"));
+                    return completion;
+                });
+
+        when(maintenanceTaskRepository.save(any(MaintenanceTask.class))).thenReturn(task);
+
+        CompletedTaskResponse response = maintenanceTaskService.completeTask(1L, completionRequest);
+
+        ArgumentCaptor<CompletedTask> captor = ArgumentCaptor.forClass(CompletedTask.class);
+        verify(completedTaskRepository).save(captor.capture());
+        CompletedTask capturedCompletion = captor.getValue();
+
+        assertSame(task, capturedCompletion.getTask());
+        assertEquals(completionRequest.completedDate(), capturedCompletion.getCompletedDate());
+        assertEquals(completionRequest.notes(), capturedCompletion.getNotes());
+
+        assertEquals(LocalDate.of(2027, 3, 20), task.getNextDueDate());
+
+        assertNotNull(response);
+        assertEquals(10L, response.id());
+        assertEquals(1L, response.taskId());
+        assertEquals(completionRequest.completedDate(), response.completedDate());
+        assertEquals(completionRequest.notes(), response.notes());
+        assertEquals(Instant.parse("2026-12-20T12:00:00Z"), response.createdAt());
+    }
+
+    @Test
+    void completeTask_shouldThrowException_whenTaskDoesNotExist() {
+        when(maintenanceTaskRepository.findById(999L)).thenReturn(Optional.empty());
+
+        assertThrows(
+                TaskNotFoundException.class,
+                () -> maintenanceTaskService.completeTask(999L, completionRequest)
+        );
+
+        verify(maintenanceTaskRepository).findById(999L);
+        verifyNoInteractions(completedTaskRepository);
+        verify(maintenanceTaskRepository, never())
+                .save(any(MaintenanceTask.class));
+    }
+
+    @Test
+    void completeTask_shouldThrowException_whenCompletionDateIsInFuture() {
+        CompletedTaskRequest futureRequest = new CompletedTaskRequest(
+                LocalDate.now().plusDays(1),
+                "Future maintenance");
+
+        when(maintenanceTaskRepository.findById(1L)).thenReturn(Optional.of(task));
+
+        LocalDate originalDueDate = task.getNextDueDate();
+
+        assertThrows(
+                InvalidCompletionDateException.class,
+                () -> maintenanceTaskService.completeTask(1L, futureRequest)
+        );
+
+        verify(completedTaskRepository, never()).save(any(CompletedTask.class));
+
+        assertEquals(originalDueDate, task.getNextDueDate());
+    }
+
+    @Test
+    void completeTask_shouldThrowException_whenCompletionDateConflictsWithHistory() {
+        when(completedTaskRepository
+                .existsByTask_IdAndCompletedDateGreaterThanEqual(1L, completionRequest.completedDate()))
+                .thenReturn(true);
+
+        when(maintenanceTaskRepository.findById(1L)).thenReturn(Optional.of(task));
+
+        LocalDate originalDueDate = task.getNextDueDate();
+
+        assertThrows(
+                InvalidCompletionDateException.class,
+                () -> maintenanceTaskService.completeTask(1L, completionRequest)
+        );
+
+        verify(completedTaskRepository, never()).save(any(CompletedTask.class));
+
+        assertEquals(originalDueDate, task.getNextDueDate());
+    }
+
+    @Test
+    void completeTask_shouldPropagateException_whenCompletionSaveFails() {
+        when(maintenanceTaskRepository.findById(1L)).thenReturn(Optional.of(task));
+
+        when(completedTaskRepository
+                .existsByTask_IdAndCompletedDateGreaterThanEqual(1L, completionRequest.completedDate()))
+                .thenReturn(false);
+
+        when(completedTaskRepository
+                .save(any(CompletedTask.class)))
+                .thenThrow(new IllegalStateException("Unable to save completion"));
+
+        LocalDate originalDueDate = task.getNextDueDate();
+
+        assertThrows(
+                IllegalStateException.class,
+                () -> maintenanceTaskService.completeTask(1L, completionRequest)
+        );
+
+        assertEquals(originalDueDate, task.getNextDueDate());
+
+        verify(completedTaskRepository)
+                .save(any(CompletedTask.class));
+
+        verify(maintenanceTaskRepository, never())
+                .save(any(MaintenanceTask.class));
+    }
+
+    @Test
+    void getCompletionHistory_shouldReturnCompletions_whenHistoryExists() {
+        CompletedTask completion1 = new CompletedTask(
+                task,
+                LocalDate.of(2026, 12, 20),
+                "Replaced filter"
+        );
+
+        CompletedTask completion2 = new CompletedTask(
+                task,
+                LocalDate.of(2026, 9, 20),
+                "Replaced previous filter"
+        );
+
+        ReflectionTestUtils.setField(completion1, "id", 10L);
+        ReflectionTestUtils.setField(completion2, "id", 11L);
+        ReflectionTestUtils.setField(completion1, "createdAt", Instant.parse("2026-12-20T12:00:00Z"));
+        ReflectionTestUtils.setField(completion2, "createdAt", Instant.parse("2026-09-20T12:00:00Z"));
+
+        when(maintenanceTaskRepository.findById(1L))
+                .thenReturn(Optional.of(task));
+
+        when(completedTaskRepository
+                .findAllByTask_IdOrderByCompletedDateDescIdDesc(1L))
+                .thenReturn(List.of(completion1, completion2));
+
+        List<CompletedTaskResponse> response =
+                maintenanceTaskService.getCompletionHistory(1L);
+
+        assertEquals(2, response.size());
+
+        assertEquals(10L, response.getFirst().id());
+        assertEquals(1L, response.getFirst().taskId());
+        assertEquals(completion1.getCompletedDate(), response.get(0).completedDate());
+        assertEquals(completion1.getNotes(), response.get(0).notes());
+
+        assertEquals(11L, response.get(1).id());
+        assertEquals(1L, response.get(1).taskId());
+        assertEquals(completion2.getCompletedDate(), response.get(1).completedDate());
+        assertEquals(completion2.getNotes(), response.get(1).notes());
+    }
+
+    @Test
+    void getCompletionHistory_shouldReturnEmptyList_whenNoHistoryExists() {
+        when(maintenanceTaskRepository.findById(1L)).thenReturn(Optional.of(task));
+
+        when(completedTaskRepository
+                .findAllByTask_IdOrderByCompletedDateDescIdDesc(1L))
+                .thenReturn(List.of());
+
+        List<CompletedTaskResponse> response = maintenanceTaskService.getCompletionHistory(1L);
+
+        assertTrue(response.isEmpty());
+
+        verify(completedTaskRepository).findAllByTask_IdOrderByCompletedDateDescIdDesc(1L);
+    }
+
+    @Test
+    void getCompletionHistory_shouldThrowException_whenTaskDoesNotExist() {
+        when(maintenanceTaskRepository.findById(999L)).thenReturn(Optional.empty());
+
+        assertThrows(
+                TaskNotFoundException.class,
+                () -> maintenanceTaskService.getCompletionHistory(999L)
+        );
+
+        verify(completedTaskRepository, never()).findAllByTask_IdOrderByCompletedDateDescIdDesc(999L);
     }
 }
