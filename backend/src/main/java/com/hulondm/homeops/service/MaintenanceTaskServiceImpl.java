@@ -6,29 +6,41 @@ import com.hulondm.homeops.dto.MaintenanceTaskRequest;
 import com.hulondm.homeops.dto.MaintenanceTaskResponse;
 import com.hulondm.homeops.entity.CompletedTask;
 import com.hulondm.homeops.entity.MaintenanceTask;
+import com.hulondm.homeops.enums.Category;
+import com.hulondm.homeops.enums.TaskStatus;
 import com.hulondm.homeops.exception.InvalidCompletionDateException;
 import com.hulondm.homeops.exception.TaskNotFoundException;
 import com.hulondm.homeops.repository.CompletedTaskRepository;
 import com.hulondm.homeops.repository.MaintenanceTaskRepository;
 import com.hulondm.homeops.util.RecurrenceCalculator;
+import com.hulondm.homeops.util.TaskStatusCalculator;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.cglib.core.Local;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
+import java.time.Clock;
 import java.time.LocalDate;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.stream.Stream;
 
 @Service
 public class MaintenanceTaskServiceImpl implements MaintenanceTaskService {
 
     private final MaintenanceTaskRepository maintenanceTaskRepository;
     private final CompletedTaskRepository completedTaskRepository;
+    private final Clock clock;
 
     @Autowired
-    public MaintenanceTaskServiceImpl(MaintenanceTaskRepository maintenanceTaskRepository, CompletedTaskRepository completedTaskRepository) {
+    public MaintenanceTaskServiceImpl(
+            MaintenanceTaskRepository maintenanceTaskRepository,
+            CompletedTaskRepository completedTaskRepository,
+            Clock clock
+    ) {
         this.maintenanceTaskRepository = maintenanceTaskRepository;
         this.completedTaskRepository = completedTaskRepository;
+        this.clock = clock;
     }
 
     @Override
@@ -45,26 +57,27 @@ public class MaintenanceTaskServiceImpl implements MaintenanceTaskService {
 
         MaintenanceTask savedTask = maintenanceTaskRepository.save(task);
 
-        return convertTaskToResponse(savedTask);
+        return convertTaskToResponse(savedTask, LocalDate.now(clock));
     }
 
     @Override
     @Transactional(readOnly = true)
-    public List<MaintenanceTaskResponse> getAllTasks() {
-        List<MaintenanceTask> taskList = maintenanceTaskRepository.findAll();
-        List<MaintenanceTaskResponse> responseList = new ArrayList<>();
+    public List<MaintenanceTaskResponse> getAllTasks(Category category, TaskStatus status) {
+        LocalDate today = LocalDate.now(clock);
 
-        for (MaintenanceTask task : taskList) {
-            responseList.add(convertTaskToResponse(task));
-        }
+        Stream<MaintenanceTaskResponse> taskList = maintenanceTaskRepository
+                .findAll()
+                .stream()
+                .filter(task -> category == null || task.getCategory() == category)
+                .map(task -> convertTaskToResponse(task, today));
 
-        return responseList;
+        return taskList.filter(task -> status == null || task.status() == status).toList();
     }
 
     @Override
     @Transactional(readOnly = true)
     public MaintenanceTaskResponse getTaskById(Long id) {
-        return convertTaskToResponse(findTaskOrThrow(id));
+        return convertTaskToResponse(findTaskOrThrow(id), LocalDate.now(clock));
     }
 
     @Override
@@ -81,7 +94,7 @@ public class MaintenanceTaskServiceImpl implements MaintenanceTaskService {
 
         MaintenanceTask updatedTask = maintenanceTaskRepository.save(task);
 
-        return convertTaskToResponse(updatedTask);
+        return convertTaskToResponse(updatedTask, LocalDate.now(clock));
     }
 
     @Override
@@ -100,7 +113,7 @@ public class MaintenanceTaskServiceImpl implements MaintenanceTaskService {
     public CompletedTaskResponse completeTask(Long id, CompletedTaskRequest request) {
         MaintenanceTask task = findTaskOrThrow(id);
 
-        if (request.completedDate().isAfter(LocalDate.now())) {
+        if (request.completedDate().isAfter(LocalDate.now(clock))) {
             throw new InvalidCompletionDateException("Completion date must not be in the future");
         }
 
@@ -143,7 +156,7 @@ public class MaintenanceTaskServiceImpl implements MaintenanceTaskService {
         return completedTaskResponses;
     }
 
-    private MaintenanceTaskResponse convertTaskToResponse(MaintenanceTask task) {
+    private MaintenanceTaskResponse convertTaskToResponse(MaintenanceTask task, LocalDate today) {
         return new MaintenanceTaskResponse(
                 task.getId(),
                 task.getName(),
@@ -152,7 +165,8 @@ public class MaintenanceTaskServiceImpl implements MaintenanceTaskService {
                 task.getIntervalValue(),
                 task.getIntervalUnit(),
                 task.getNextDueDate(),
-                task.getCreatedAt()
+                task.getCreatedAt(),
+                TaskStatusCalculator.calculateStatus(task.getNextDueDate(), today)
         );
     }
 

@@ -8,6 +8,7 @@ import com.hulondm.homeops.entity.CompletedTask;
 import com.hulondm.homeops.entity.MaintenanceTask;
 import com.hulondm.homeops.enums.Category;
 import com.hulondm.homeops.enums.IntervalUnit;
+import com.hulondm.homeops.enums.TaskStatus;
 import com.hulondm.homeops.exception.InvalidCompletionDateException;
 import com.hulondm.homeops.exception.TaskNotFoundException;
 import com.hulondm.homeops.repository.CompletedTaskRepository;
@@ -22,8 +23,10 @@ import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.test.util.ReflectionTestUtils;
 
+import java.time.Clock;
 import java.time.Instant;
 import java.time.LocalDate;
+import java.time.ZoneOffset;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
@@ -41,12 +44,13 @@ public class MaintenanceTaskServiceTest {
     @Mock
     CompletedTaskRepository completedTaskRepository;
 
-    @InjectMocks
     MaintenanceTaskServiceImpl maintenanceTaskService;
 
     private MaintenanceTask task;
     private MaintenanceTaskRequest request;
     private CompletedTaskRequest completionRequest;
+
+    private final Clock clock = Clock.fixed(Instant.parse("2026-12-29T12:00:00Z"), ZoneOffset.UTC);
 
     @BeforeEach
     void setUp() {
@@ -74,6 +78,12 @@ public class MaintenanceTaskServiceTest {
                 LocalDate.of(2026, 12, 20),
                 "Installed new MERV 11 filter"
         );
+
+        maintenanceTaskService = new MaintenanceTaskServiceImpl(
+                maintenanceTaskRepository,
+                completedTaskRepository,
+                clock
+        );
     }
 
     @Test
@@ -91,6 +101,7 @@ public class MaintenanceTaskServiceTest {
         assertEquals(IntervalUnit.MONTHS, response.intervalUnit());
         assertEquals(LocalDate.of(2027, 1, 15), response.nextDueDate());
         assertEquals(Instant.parse("2026-12-19T12:00:00Z"), response.createdAt());
+        assertEquals(TaskStatus.SCHEDULED, response.status());
 
         verify(maintenanceTaskRepository).findById(1L);
     }
@@ -128,6 +139,7 @@ public class MaintenanceTaskServiceTest {
         assertEquals(task.getIntervalUnit(), response.intervalUnit());
         assertEquals(task.getNextDueDate(), response.nextDueDate());
         assertEquals(task.getCreatedAt(), response.createdAt());
+        assertEquals(TaskStatus.SCHEDULED, response.status());
     }
 
     @Test
@@ -146,7 +158,7 @@ public class MaintenanceTaskServiceTest {
 
         when(maintenanceTaskRepository.findAll()).thenReturn(taskList);
 
-        List<MaintenanceTaskResponse> responseList = maintenanceTaskService.getAllTasks();
+        List<MaintenanceTaskResponse> responseList = maintenanceTaskService.getAllTasks(null, null);
 
         assertEquals(2, responseList.size());
         assertEquals(1L, responseList.get(0).id());
@@ -161,7 +173,7 @@ public class MaintenanceTaskServiceTest {
     void getAllTasks_shouldReturnEmptyList_whenNoTasksExist() {
         when(maintenanceTaskRepository.findAll()).thenReturn(List.of());
 
-        List<MaintenanceTaskResponse> response = maintenanceTaskService.getAllTasks();
+        List<MaintenanceTaskResponse> response = maintenanceTaskService.getAllTasks(null, null);
 
         assertTrue(response.isEmpty());
 
@@ -177,7 +189,7 @@ public class MaintenanceTaskServiceTest {
                         Category.APPLIANCES,
                         6,
                         IntervalUnit.WEEKS,
-                        LocalDate.of(2027, 2, 15)
+                        LocalDate.of(2026, 12, 30)
                 );
 
         Long originalId = task.getId();
@@ -205,6 +217,7 @@ public class MaintenanceTaskServiceTest {
         assertEquals(updateRequest.intervalValue(), response.intervalValue());
         assertEquals(updateRequest.intervalUnit(), response.intervalUnit());
         assertEquals(updateRequest.nextDueDate(), response.nextDueDate());
+        assertEquals(TaskStatus.UPCOMING, response.status());
 
         assertEquals(originalId, response.id());
         assertEquals(originalCreatedAt, response.createdAt());
@@ -326,7 +339,7 @@ public class MaintenanceTaskServiceTest {
     @Test
     void completeTask_shouldThrowException_whenCompletionDateIsInFuture() {
         CompletedTaskRequest futureRequest = new CompletedTaskRequest(
-                LocalDate.now().plusDays(1),
+                LocalDate.now(clock).plusDays(1),
                 "Future maintenance");
 
         when(maintenanceTaskRepository.findById(1L)).thenReturn(Optional.of(task));
@@ -458,5 +471,127 @@ public class MaintenanceTaskServiceTest {
         );
 
         verify(completedTaskRepository, never()).findAllByTask_IdOrderByCompletedDateDescIdDesc(999L);
+    }
+
+    @Test
+    void getAllTasks_shouldReturnAllTasks_whenNoFiltersProvided() {
+        when(maintenanceTaskRepository.findAll()).thenReturn(createFilteringTasks());
+
+        List<MaintenanceTaskResponse> response = maintenanceTaskService.getAllTasks(null, null);
+
+        assertEquals(4, response.size());
+        assertEquals(
+                List.of(1L, 2L, 3L, 4L),
+                response.stream()
+                        .map(MaintenanceTaskResponse::id)
+                        .sorted()
+                        .toList()
+        );
+    }
+
+    @Test
+    void getAllTasks_shouldFilterByCategory() {
+        when(maintenanceTaskRepository.findAll()).thenReturn(createFilteringTasks());
+
+        List<MaintenanceTaskResponse> response = maintenanceTaskService.getAllTasks(Category.HVAC, null);
+
+        assertEquals(2, response.size());
+        assertEquals(
+                List.of(1L, 2L),
+                response.stream()
+                        .map(MaintenanceTaskResponse::id)
+                        .sorted()
+                        .toList()
+        );
+        assertTrue(response.stream().allMatch(task -> task.category() == Category.HVAC));
+    }
+
+    @Test
+    void getAllTasks_shouldFilterByStatus() {
+        when(maintenanceTaskRepository.findAll()).thenReturn(createFilteringTasks());
+
+        List<MaintenanceTaskResponse> response = maintenanceTaskService.getAllTasks(null, TaskStatus.OVERDUE);
+
+        assertEquals(2, response.size());
+        assertEquals(
+                List.of(1L, 3L),
+                response.stream()
+                        .map(MaintenanceTaskResponse::id)
+                        .sorted()
+                        .toList()
+        );
+        assertTrue(response.stream().allMatch(task -> task.status() == TaskStatus.OVERDUE));
+    }
+
+    @Test
+    void getAllTasks_shouldFilterByCategoryAndStatus() {
+        when(maintenanceTaskRepository.findAll()).thenReturn(createFilteringTasks());
+
+        List<MaintenanceTaskResponse> response = maintenanceTaskService.getAllTasks(Category.HVAC, TaskStatus.OVERDUE);
+
+        MaintenanceTaskResponse matchingTask = response.getFirst();
+
+        assertEquals(1, response.size());
+        assertEquals(1L, matchingTask.id());
+        assertEquals(Category.HVAC, matchingTask.category());
+        assertEquals(TaskStatus.OVERDUE, matchingTask.status());
+    }
+
+    @Test
+    void getAllTasks_shouldReturnEmptyList_whenNoTasksMatch() {
+        when(maintenanceTaskRepository.findAll()).thenReturn(createFilteringTasks());
+
+        List<MaintenanceTaskResponse> response = maintenanceTaskService.getAllTasks(Category.AUTOMOTIVE, TaskStatus.UPCOMING);
+
+        assertTrue(response.isEmpty());
+    }
+
+    private MaintenanceTask createTestTask(
+            Long id,
+            String name,
+            Category category,
+            LocalDate dueDate
+    ) {
+       MaintenanceTask testTask = new MaintenanceTask(
+               name,
+               "Test description",
+               category,
+               3,
+               IntervalUnit.MONTHS,
+               dueDate
+       );
+       ReflectionTestUtils.setField(testTask, "id", id);
+       ReflectionTestUtils.setField(testTask, "createdAt", Instant.parse("2026-12-19T12:00:00Z"));
+
+       return testTask;
+    }
+
+    private List<MaintenanceTask> createFilteringTasks() {
+        return List.of(
+                createTestTask(
+                        1L,
+                        "Replace HVAC filter",
+                        Category.HVAC,
+                        LocalDate.of(2026, 12, 20)
+                ),
+                createTestTask(
+                        2L,
+                        "Inspect furnace",
+                        Category.HVAC,
+                        LocalDate.of(2027, 1, 2)
+                ),
+                createTestTask(
+                        3L,
+                        "Change vehicle oil",
+                        Category.AUTOMOTIVE,
+                        LocalDate.of(2026, 12, 25)
+                ),
+                createTestTask(
+                        4L,
+                        "Replace brake pads",
+                        Category.AUTOMOTIVE,
+                        LocalDate.of(2027, 1, 15)
+                )
+        );
     }
 }

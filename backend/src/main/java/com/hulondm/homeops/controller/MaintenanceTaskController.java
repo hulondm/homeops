@@ -4,6 +4,8 @@ import com.hulondm.homeops.dto.CompletedTaskRequest;
 import com.hulondm.homeops.dto.CompletedTaskResponse;
 import com.hulondm.homeops.dto.MaintenanceTaskRequest;
 import com.hulondm.homeops.dto.MaintenanceTaskResponse;
+import com.hulondm.homeops.enums.Category;
+import com.hulondm.homeops.enums.TaskStatus;
 import com.hulondm.homeops.service.MaintenanceTaskService;
 import jakarta.validation.Valid;
 import org.springframework.http.HttpStatus;
@@ -31,8 +33,13 @@ public class MaintenanceTaskController {
     }
 
     @GetMapping
-    public ResponseEntity<List<MaintenanceTaskResponse>> getAllTasks() {
-        return ResponseEntity.ok(maintenanceTaskService.getAllTasks());
+    public ResponseEntity<List<MaintenanceTaskResponse>> getAllTasks(
+            @RequestParam(name = "category", required = false)
+            Category category,
+            @RequestParam(name = "status", required = false)
+            TaskStatus status
+            ) {
+        return ResponseEntity.ok(maintenanceTaskService.getAllTasks(category, status));
     }
 
     @GetMapping("/{id}")
